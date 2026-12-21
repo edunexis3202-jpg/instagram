@@ -338,54 +338,56 @@ def main(argv: list[str] | None = None) -> int:
             session_id=settings.ig_session_id,
             verification_code=settings.ig_verification_code,
         )
-        ig.login()
-        target_user_id, thread_id = ig.resolve_target_thread(settings.target_username)
-        orchestrator = build_orchestrator(settings=settings, db=db, ig_client=ig)
 
-        if args.analyze_full:
-            imported = orchestrator.sync_past_history(
-                thread_id=thread_id,
-                target_user_id=target_user_id,
-                amount=0,
-                force=True,
-            )
-            profile = HerAnalyzerAgent.load_profile(db)
-            stats = db.get_stats()
-            print("=== Complete Chat & Reel Analysis ===")
-            print(f"Synced items: {imported} | DB Stats: {stats}")
-            if profile is not None:
-                print(profile.to_json())
-            return 0
+        # For one-shot CLI commands, log in and run directly (fail fast if auth fails).
+        if args.analyze_full or args.send_reel or args.once:
+            ig.login()
+            target_user_id, thread_id = ig.resolve_target_thread(settings.target_username)
+            orchestrator = build_orchestrator(settings=settings, db=db, ig_client=ig)
 
-        if args.send_reel:
-            orchestrator.sync_past_history(thread_id=thread_id, target_user_id=target_user_id)
-            her_profile = HerAnalyzerAgent.load_profile(db)
-            recent_her = db.get_her_messages(limit=3)
-            from instawingman.agents.analyzer_agent import detect_live_tone
-
-            live_tone = detect_live_tone(" ".join(recent_her)) if recent_her else "casual"
-            sent_codes: list[str] = []
-            for _ in range(max(1, args.count)):
-                sent = orchestrator.reel_finder.pick_and_send(
-                    ig_client=ig,
-                    db=db,
-                    target_user_id=target_user_id,
-                    hashtags=settings.interest_hashtags,
-                    her_profile=her_profile,
-                    live_tone=live_tone,
+            if args.analyze_full:
+                imported = orchestrator.sync_past_history(
                     thread_id=thread_id,
+                    target_user_id=target_user_id,
+                    amount=0,
                     force=True,
                 )
-                if sent is None:
-                    break
-                sent_codes.append(f"{sent.code} (#{sent.hashtag})")
-            if sent_codes:
-                print(f"Sent {len(sent_codes)} reel(s): {', '.join(sent_codes)}")
-            else:
-                print("No unseen reels found across the configured hashtags.")
-            return 0
+                profile = HerAnalyzerAgent.load_profile(db)
+                stats = db.get_stats()
+                print("=== Complete Chat & Reel Analysis ===")
+                print(f"Synced items: {imported} | DB Stats: {stats}")
+                if profile is not None:
+                    print(profile.to_json())
+                return 0
 
-        if args.once:
+            if args.send_reel:
+                orchestrator.sync_past_history(thread_id=thread_id, target_user_id=target_user_id)
+                her_profile = HerAnalyzerAgent.load_profile(db)
+                recent_her = db.get_her_messages(limit=3)
+                from instawingman.agents.analyzer_agent import detect_live_tone
+
+                live_tone = detect_live_tone(" ".join(recent_her)) if recent_her else "casual"
+                sent_codes: list[str] = []
+                for _ in range(max(1, args.count)):
+                    sent = orchestrator.reel_finder.pick_and_send(
+                        ig_client=ig,
+                        db=db,
+                        target_user_id=target_user_id,
+                        hashtags=settings.interest_hashtags,
+                        her_profile=her_profile,
+                        live_tone=live_tone,
+                        thread_id=thread_id,
+                        force=True,
+                    )
+                    if sent is None:
+                        break
+                    sent_codes.append(f"{sent.code} (#{sent.hashtag})")
+                if sent_codes:
+                    print(f"Sent {len(sent_codes)} reel(s): {', '.join(sent_codes)}")
+                else:
+                    print("No unseen reels found across the configured hashtags.")
+                return 0
+
             report = orchestrator.run_once(
                 thread_id=thread_id,
                 target_user_id=target_user_id,
@@ -394,6 +396,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Cycle complete: {report}")
             return 0
 
+        # For 24/7 daemon mode, bind HTTP dashboard FIRST so cloud health checks never hang.
+        import time
+
+        db.set_meta("bot_status", "connecting")
         dashboard = start_dashboard_server(
             db_path=settings.db_file,
             target_username=settings.target_username,
@@ -402,6 +408,25 @@ def main(argv: list[str] | None = None) -> int:
             sync_token=settings.compute_sync_token(),
         )
         try:
+            while True:
+                try:
+                    ig.login()
+                    target_user_id, thread_id = ig.resolve_target_thread(
+                        settings.target_username
+                    )
+                    break
+                except KeyboardInterrupt:
+                    return 0
+                except Exception as exc:
+                    db.set_meta("bot_status", f"auth_error: {type(exc).__name__}: {exc}")
+                    logging.getLogger(__name__).error(
+                        "Instagram login failed (%s). Update IG_SESSION_ID in env vars. Retrying in 300s...",
+                        exc,
+                    )
+                    time.sleep(300)
+
+            db.set_meta("bot_status", "running")
+            orchestrator = build_orchestrator(settings=settings, db=db, ig_client=ig)
             orchestrator.run_forever(
                 thread_id=thread_id,
                 target_user_id=target_user_id,

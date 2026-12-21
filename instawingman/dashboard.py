@@ -537,6 +537,7 @@ def start_dashboard_server(
                             {
                                 "target": target_username,
                                 "daily_cap": daily_cap,
+                                "bot_status": db.get_meta("bot_status", "unknown"),
                                 "profile": profile_dict,
                                 "stats": db.get_stats(),
                                 "multi_day": db.get_multi_day_stats(days=7),

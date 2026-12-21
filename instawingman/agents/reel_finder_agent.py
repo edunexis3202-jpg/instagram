@@ -232,7 +232,7 @@ class ReelFinderAgent:
             if her_profile is not None
             else "funny, relatable, cute, friendship vibes"
         )
-        prompt = f"""Pick the single best Instagram reel index to send to my female best friend based on her tone and interests.
+        prompt = f"""Pick the single best Instagram reel index to send to my female best friend—prioritizing genuine best-friendship vibes, her analyzed tone/interests, or fun relatable engineering/tech humor.
 Her profile: {profile_summary}
 Her recent mood/tone: {live_tone}
 
@@ -285,17 +285,27 @@ Return ONLY a JSON list with 1 short string."""
         default_hashtags: list[str],
         her_profile: HerProfile | None = None,
     ) -> list[str]:
-        """Prioritize hashtags learned from her past chats and reels, plus fallbacks."""
+        """Blend hashtags from her analyzed profile with configured interest/engineering tags."""
+        profile_tags = [
+            tag.strip().lstrip("#")
+            for tag in (her_profile.recommended_hashtags if her_profile else [])
+            if tag.strip().lstrip("#")
+        ]
+        base_tags = [
+            tag.strip().lstrip("#")
+            for tag in default_hashtags
+            if tag.strip().lstrip("#")
+        ]
+        self.rng.shuffle(profile_tags)
+        self.rng.shuffle(base_tags)
+
         merged: list[str] = []
-        if her_profile is not None:
-            for tag in her_profile.recommended_hashtags:
-                clean = tag.strip().lstrip("#")
-                if clean and clean not in merged:
-                    merged.append(clean)
-        for tag in default_hashtags:
-            clean = tag.strip().lstrip("#")
-            if clean and clean not in merged:
-                merged.append(clean)
+        max_len = max(len(profile_tags), len(base_tags))
+        for idx in range(max_len):
+            if idx < len(profile_tags) and profile_tags[idx] not in merged:
+                merged.append(profile_tags[idx])
+            if idx < len(base_tags) and base_tags[idx] not in merged:
+                merged.append(base_tags[idx])
         return merged
 
     def pick_and_send(

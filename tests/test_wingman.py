@@ -272,7 +272,7 @@ def test_reel_reply_agent_branches_and_cleanup(tmp_path: Path):
     agent_react = ReelReplyAgent(
         gemini_client=gemini,
         downloader=fake_downloader,
-        rng=FixedRandom([0.10]),
+        rng=FixedRandom([0.10] * 5),
     )
     act1 = agent_react.handle_reel("CODE1", "cute cat love", "Her: hi\nMe: hey")
     assert act1.action_type == "react"
@@ -281,21 +281,22 @@ def test_reel_reply_agent_branches_and_cleanup(tmp_path: Path):
     assert classify_reel_situation("party trip vibes 🔥", "excited") == "hype"
     assert classify_reel_situation("exam stress cry 😭", "stressed_or_venting") == "sad_or_relatable"
 
-    # 2) roll=0.40 -> short slang
+    # 2) roll=0.45 -> situational react + short slang reply (after choice consumes first 0.10)
     agent_slang = ReelReplyAgent(
         gemini_client=gemini,
         downloader=fake_downloader,
-        rng=FixedRandom([0.40]),
+        rng=FixedRandom([0.10, 0.45]),
     )
     act2 = agent_slang.handle_reel("CODE2", "cap", "Her: hi\nMe: hey")
     assert act2.action_type == "text"
+    assert act2.reaction in REACTION_EMOJIS
     assert act2.reason == "short_slang_reply"
 
     # 3) roll=0.80 -> multimodal video download + Gemini upload + delete + temp cleanup
     agent_video = ReelReplyAgent(
         gemini_client=gemini,
         downloader=fake_downloader,
-        rng=FixedRandom([0.80]),
+        rng=FixedRandom([0.10, 0.80]),
     )
     act3 = agent_video.handle_reel("CODE3", "cat jump", "Her: hi\nMe: hey")
     assert act3.action_type == "text"
@@ -912,7 +913,8 @@ def test_incoming_reel_burst_reacts_to_earlier_and_replies_to_latest(tmp_path: P
         )
         report = orch.process_unseen_messages("thread_1", "999", apply_delays=False)
         assert report.processed_messages == 3
-        assert len(ig.reactions) == 2
+        # All 3 reels get situational emoji reactions, and 3rd reel also gets a text reply
+        assert len(ig.reactions) == 3
         assert len(ig.sent_texts) == 1
 
 
@@ -958,6 +960,20 @@ def test_randomized_daily_and_hourly_reel_caps(tmp_path: Path):
         assert 11 <= hr_cap <= 21
         assert finder.get_effective_peak_hourly_cap(datetime(2026, 12, 21, 8, 0), db) == hr_cap
 
+
+def test_resolve_hashtags_blends_engineering_and_profile_tags():
+    profile = HerProfile(
+        recommended_hashtags=[f"ptag{i}" for i in range(8)]
+    )
+    finder = ReelFinderAgent(gemini_client=None)
+    blended = finder.resolve_hashtags(
+        ["engineeringmemes", "codingmemes", "techhumor"],
+        her_profile=profile,
+    )
+    top_six = blended[:6]
+    assert any(t in top_six for t in ("engineeringmemes", "codingmemes", "techhumor"))
+    assert any(t.startswith("ptag") for t in top_six)
+
     # ReelReplyAgent caption fallback when yt-dlp download fails
     def failing_dl(url: str, path: str) -> str:
         raise RuntimeError("dl blocked")
@@ -966,7 +982,7 @@ def test_randomized_daily_and_hourly_reel_caps(tmp_path: Path):
     reply_agent = ReelReplyAgent(
         gemini_client=gemini,
         downloader=failing_dl,
-        rng=FixedRandom([0.80]),
+        rng=FixedRandom([0.10, 0.80]),
     )
     action = reply_agent.handle_reel("CODE_CAP", "winter hoodie couple meme", "Her: hi\nMe: hey")
     assert action.action_type == "text"

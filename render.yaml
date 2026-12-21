@@ -21,7 +21,7 @@ services:
       - key: PERSONA_NAME
         value: Rishi
       - key: INTEREST_HASHTAGS
-        value: bestfriendmemes,relatablereels,funnycats,indianmemes
+        value: bestfriendmemes,friendshipreels,bestfriendgoals,friendshipmemes,bestfriendsforever,relatablereels,funnycats,indianmemes,engineeringmemes,codingmemes,techhumor,btechmemes,programmerhumor,techreels
       - key: ACTIVE_START_HOUR
         value: "8"
       - key: ACTIVE_END_HOUR

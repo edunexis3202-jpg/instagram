@@ -61,9 +61,19 @@ class Settings:
     interest_hashtags: list[str] = field(
         default_factory=lambda: [
             "bestfriendmemes",
+            "friendshipreels",
+            "bestfriendgoals",
+            "friendshipmemes",
+            "bestfriendsforever",
             "relatablereels",
             "funnycats",
             "indianmemes",
+            "engineeringmemes",
+            "codingmemes",
+            "techhumor",
+            "btechmemes",
+            "programmerhumor",
+            "techreels",
         ]
     )
 
@@ -121,9 +131,19 @@ class Settings:
 
         default_tags = [
             "bestfriendmemes",
+            "friendshipreels",
+            "bestfriendgoals",
+            "friendshipmemes",
+            "bestfriendsforever",
             "relatablereels",
             "funnycats",
             "indianmemes",
+            "engineeringmemes",
+            "codingmemes",
+            "techhumor",
+            "btechmemes",
+            "programmerhumor",
+            "techreels",
         ]
         return cls(
             ig_username=os.getenv("IG_USERNAME", "").strip(),

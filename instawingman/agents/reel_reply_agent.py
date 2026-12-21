@@ -229,20 +229,23 @@ Return ONLY a JSON list with 1 short string."""
         her_profile: str = "",
         live_tone: str = "casual",
     ) -> ReelAction:
-        """Choose naturally between situational reaction (25%), short reply (35%), or video reply (40%)."""
+        """Choose naturally between react-only (30%), react+reply (45%), or reply-only (25%)."""
         situation = classify_reel_situation(caption, live_tone)
+        emoji = self.rng.choice(SITUATIONAL_REACTIONS[situation])
         roll = self.rng.random()
-        if roll < 0.25:
-            emoji = self.rng.choice(SITUATIONAL_REACTIONS[situation])
+        if roll < 0.30:
             return ReelAction(
                 action_type="react",
                 reaction=emoji,
                 reason=f"emoji_reaction_{situation}",
             )
+
+        also_react = roll < 0.75
         if roll < 0.60 or not reel_code:
             short_reply = self.rng.choice(SHORT_REEL_REPLIES_BY_SITUATION[situation])
             return ReelAction(
                 action_type="text",
+                reaction=emoji if also_react else None,
                 bubbles=[short_reply],
                 reason="short_slang_reply" if reel_code else "missing_code_fallback",
             )
@@ -256,6 +259,7 @@ Return ONLY a JSON list with 1 short string."""
         )
         return ReelAction(
             action_type="text",
+            reaction=emoji if also_react else None,
             bubbles=bubbles,
             reason="multimodal_video_reply",
         )

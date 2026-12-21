@@ -305,7 +305,7 @@ class WingmanOrchestrator:
                         her_profile=ctx["her_profile"],
                         live_tone=ctx["live_tone"],
                     )
-                if action.action_type == "react" and action.reaction:
+                if action.reaction:
                     self.ig.react_message(thread_id, msg.msg_id, action.reaction)
                     self.memory.record_my_reply([action.reaction], msg_type="reaction")
                     self._touch_last_reply()
@@ -315,7 +315,7 @@ class WingmanOrchestrator:
                         bot_output=action.reaction,
                     )
                     report.reel_actions.append(f"react:{action.reaction}")
-                elif action.action_type == "text" and action.bubbles:
+                if action.action_type == "text" and action.bubbles:
                     self.send_human_bubbles(
                         thread_id,
                         action.bubbles,

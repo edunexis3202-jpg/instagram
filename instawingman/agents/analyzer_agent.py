@@ -33,7 +33,12 @@ INTEREST_HASHTAG_MAP: dict[str, list[str]] = {
     "sleep": ["relatablereels", "lazymemes"],
     "office": ["corporatememes", "workmemes"],
     "job": ["corporatememes", "relatablereels"],
-    "coding": ["codingmemes", "techhumor"],
+    "coding": ["codingmemes", "techhumor", "programmerhumor"],
+    "engineering": ["engineeringmemes", "btechmemes", "techreels"],
+    "btech": ["btechmemes", "engineeringmemes"],
+    "tech": ["techreels", "techhumor", "codingmemes"],
+    "developer": ["programmerhumor", "codingmemes"],
+    "software": ["programmerhumor", "techhumor"],
 }
 
 HINGLISH_MARKERS = {

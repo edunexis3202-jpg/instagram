@@ -1,0 +1,74 @@
+services:
+  - type: web
+    name: instawingman-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: instawingman-state
+      mountPath: /app/state
+      sizeGB: 1
+    envVars:
+      - key: TZ
+        value: Asia/Kolkata
+      - key: DB_FILE
+        value: /app/state/wingman.db
+      - key: SESSION_FILE
+        value: /app/state/ig_session.json
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: PERSONA_NAME
+        value: Rishi
+      - key: INTEREST_HASHTAGS
+        value: bestfriendmemes,relatablereels,funnycats,indianmemes
+      - key: ACTIVE_START_HOUR
+        value: "8"
+      - key: ACTIVE_END_HOUR
+        value: "23"
+      - key: INSTANT_START_HOUR
+        value: "8"
+      - key: INSTANT_END_HOUR
+        value: "21"
+      - key: DAILY_REEL_START_HOUR
+        value: "8"
+      - key: DAILY_REEL_END_HOUR
+        value: "22"
+      - key: DAILY_REEL_CAP
+        value: "55"
+      - key: DAILY_CAP_MIN
+        value: "45"
+      - key: DAILY_CAP_MAX
+        value: "62"
+      - key: PEAK_REEL_HOURS
+        value: "8,13,14,20"
+      - key: PEAK_INTERVAL_MIN_SEC
+        value: "25"
+      - key: PEAK_INTERVAL_MAX_SEC
+        value: "65"
+      - key: PEAK_HOURLY_MIN
+        value: "11"
+      - key: PEAK_HOURLY_MAX
+        value: "21"
+      - key: OFFPEAK_DAILY_CAP
+        value: "0"
+      - key: MUTUAL_REEL_WINDOW_SEC
+        value: "600"
+      - key: DAILY_REPORT_HOUR
+        value: "22"
+      - key: DRY_RUN
+        value: "false"
+      - key: IG_USERNAME
+        sync: false
+      - key: IG_PASSWORD
+        sync: false
+      - key: IG_SESSION_ID
+        sync: false
+      - key: TARGET_USERNAME
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

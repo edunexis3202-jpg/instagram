@@ -128,10 +128,22 @@ class WingmanDB:
         self.conn.commit()
 
     # --- Sent reels ---
-    def is_reel_sent(self, media_id: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM sent_reels WHERE media_id = ?", (str(media_id),)
-        ).fetchone()
+    def is_reel_sent(self, media_id: str, code: str = "") -> bool:
+        clean_id = str(media_id).strip()
+        clean_code = str(code).strip()
+        if clean_code:
+            row = self.conn.execute(
+                """
+                SELECT 1 FROM sent_reels
+                WHERE media_id = ? OR code = ? OR media_id = ?
+                """,
+                (clean_id, clean_code, clean_code),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT 1 FROM sent_reels WHERE media_id = ? OR code = ?",
+                (clean_id, clean_id),
+            ).fetchone()
         return row is not None
 
     def record_sent_reel(
@@ -430,3 +442,232 @@ class WingmanDB:
             (limit,),
         ).fetchall()
         return [str(r["content"]) for r in reversed(rows)]
+
+    # --- Snapshot Export / Restore (cloud persistence sync) ---
+    def export_snapshot(self, memory_limit: int = 2000) -> dict[str, object]:
+        """Export database state as a JSON-serializable snapshot for cloud restore."""
+        seen_msgs = [
+            {"msg_id": str(r["msg_id"]), "created_at": str(r["created_at"])}
+            for r in self.conn.execute("SELECT msg_id, created_at FROM seen_msgs").fetchall()
+        ]
+        sent_reels = [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT media_id, code, hashtag, sent_at FROM sent_reels"
+            ).fetchall()
+        ]
+        chat_memory = [
+            dict(r)
+            for r in reversed(
+                self.conn.execute(
+                    """
+                    SELECT role, content, msg_type, created_at
+                    FROM chat_memory
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (memory_limit,),
+                ).fetchall()
+            )
+        ]
+        style_pairs = [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT her_text, my_reply, source FROM style_pairs ORDER BY id ASC"
+            ).fetchall()
+        ]
+        her_reels = [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT reel_code, caption, source, created_at FROM her_reels ORDER BY id ASC"
+            ).fetchall()
+        ]
+        meta = {
+            str(r["key"]): str(r["val"])
+            for r in self.conn.execute("SELECT key, val FROM meta").fetchall()
+        }
+        activity_log = [
+            dict(r)
+            for r in self.conn.execute(
+                """
+                SELECT local_date, event_type, her_input, bot_output, created_at
+                FROM activity_log
+                ORDER BY id ASC
+                """
+            ).fetchall()
+        ]
+        return {
+            "seen_msgs": seen_msgs,
+            "sent_reels": sent_reels,
+            "chat_memory": chat_memory,
+            "style_pairs": style_pairs,
+            "her_reels": her_reels,
+            "meta": meta,
+            "activity_log": activity_log,
+        }
+
+    def import_snapshot(self, snapshot: dict[str, object]) -> dict[str, int]:
+        """Merge a snapshot idempotently into this database and return inserted counts."""
+        counts = {
+            "seen_msgs": 0,
+            "sent_reels": 0,
+            "chat_memory": 0,
+            "style_pairs": 0,
+            "her_reels": 0,
+            "meta": 0,
+            "activity_log": 0,
+        }
+        cur = self.conn.cursor()
+
+        for row in snapshot.get("seen_msgs") or []:
+            if not isinstance(row, dict) or not row.get("msg_id"):
+                continue
+            res = cur.execute(
+                "INSERT OR IGNORE INTO seen_msgs (msg_id, created_at) VALUES (?, ?)",
+                (str(row["msg_id"]), str(row.get("created_at") or _utc_now_iso())),
+            )
+            counts["seen_msgs"] += res.rowcount
+
+        for row in snapshot.get("sent_reels") or []:
+            if not isinstance(row, dict) or not row.get("media_id"):
+                continue
+            res = cur.execute(
+                """
+                INSERT OR IGNORE INTO sent_reels (media_id, code, hashtag, sent_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    str(row["media_id"]),
+                    str(row.get("code") or ""),
+                    str(row.get("hashtag") or ""),
+                    str(row.get("sent_at") or _utc_now_iso()),
+                ),
+            )
+            counts["sent_reels"] += res.rowcount
+
+        existing_mem = {
+            (str(r["role"]), str(r["content"]), str(r["msg_type"]), str(r["created_at"]))
+            for r in cur.execute(
+                "SELECT role, content, msg_type, created_at FROM chat_memory"
+            ).fetchall()
+        }
+        for row in snapshot.get("chat_memory") or []:
+            if not isinstance(row, dict) or not row.get("content"):
+                continue
+            key = (
+                str(row.get("role") or "her"),
+                str(row["content"]),
+                str(row.get("msg_type") or "text"),
+                str(row.get("created_at") or _utc_now_iso()),
+            )
+            if key in existing_mem:
+                continue
+            cur.execute(
+                """
+                INSERT INTO chat_memory (role, content, msg_type, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                key,
+            )
+            existing_mem.add(key)
+            counts["chat_memory"] += 1
+
+        pairs_tuples = [
+            (str(row["her_text"]), str(row["my_reply"]), str(row.get("source") or "snapshot"))
+            for row in (snapshot.get("style_pairs") or [])
+            if isinstance(row, dict) and row.get("her_text") and row.get("my_reply")
+        ]
+        for her_text, my_reply, source in pairs_tuples:
+            res = cur.execute(
+                """
+                INSERT OR IGNORE INTO style_pairs (her_text, my_reply, source)
+                VALUES (?, ?, ?)
+                """,
+                (her_text.strip(), my_reply.strip(), source),
+            )
+            if res.rowcount == 0 and source != "seed":
+                cur.execute(
+                    """
+                    UPDATE style_pairs SET source = ?
+                    WHERE her_text = ? AND my_reply = ? AND source = 'seed'
+                    """,
+                    (source, her_text.strip(), my_reply.strip()),
+                )
+            counts["style_pairs"] += res.rowcount
+
+        existing_reel_codes = {
+            str(r["reel_code"])
+            for r in cur.execute(
+                "SELECT reel_code FROM her_reels WHERE reel_code IS NOT NULL AND reel_code != ''"
+            ).fetchall()
+        }
+        for row in snapshot.get("her_reels") or []:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("reel_code") or "").strip()
+            caption = str(row.get("caption") or "").strip()
+            if not code and not caption:
+                continue
+            if code and code in existing_reel_codes:
+                continue
+            cur.execute(
+                """
+                INSERT INTO her_reels (reel_code, caption, source, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    code,
+                    caption or f"reel:{code}",
+                    str(row.get("source") or "dm_history"),
+                    str(row.get("created_at") or _utc_now_iso()),
+                ),
+            )
+            if code:
+                existing_reel_codes.add(code)
+            counts["her_reels"] += 1
+
+        meta_in = snapshot.get("meta")
+        if isinstance(meta_in, dict):
+            incoming_date = str(meta_in.get("last_reel_date") or "")
+            existing_date = self.get_meta("last_reel_date") or ""
+            for k, v in meta_in.items():
+                key = str(k)
+                val = str(v)
+                if key == "daily_reel_count" and incoming_date and existing_date == incoming_date:
+                    existing_count = int(self.get_meta("daily_reel_count", "0") or "0")
+                    val = str(max(existing_count, int(val or "0")))
+                cur.execute(
+                    "INSERT OR REPLACE INTO meta (key, val) VALUES (?, ?)",
+                    (key, val),
+                )
+                counts["meta"] += 1
+
+        existing_logs = {
+            (str(r["local_date"]), str(r["event_type"]), str(r["bot_output"]), str(r["created_at"]))
+            for r in cur.execute(
+                "SELECT local_date, event_type, bot_output, created_at FROM activity_log"
+            ).fetchall()
+        }
+        for row in snapshot.get("activity_log") or []:
+            if not isinstance(row, dict) or not row.get("event_type"):
+                continue
+            local_date = str(row.get("local_date") or datetime.now().strftime("%Y-%m-%d"))
+            event_type = str(row["event_type"])
+            her_input = str(row.get("her_input") or "")
+            bot_output = str(row.get("bot_output") or "")
+            created_at = str(row.get("created_at") or _utc_now_iso())
+            dedup_key = (local_date, event_type, bot_output, created_at)
+            if dedup_key in existing_logs:
+                continue
+            cur.execute(
+                """
+                INSERT INTO activity_log (local_date, event_type, her_input, bot_output, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (local_date, event_type, her_input, bot_output, created_at),
+            )
+            existing_logs.add(dedup_key)
+            counts["activity_log"] += 1
+
+        self.conn.commit()
+        return counts

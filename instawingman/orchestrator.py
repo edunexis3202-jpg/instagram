@@ -173,14 +173,17 @@ class WingmanOrchestrator:
         self,
         thread_id: str,
         target_user_id: str,
-        amount: int = 0,
+        amount: int | None = None,
         force: bool = False,
     ) -> int:
-        """Bootstrap style pairs, her reels, and tone profile from complete DM thread history."""
+        """Bootstrap style pairs, her reels, and tone profile from DM thread history."""
         if not force and self.db.get_meta("history_synced") == "1":
             return 0
 
-        history = self.ig.fetch_recent_messages(thread_id, amount=amount)
+        fetch_amount = (
+            self.settings.startup_sync_amount if amount is None else amount
+        )
+        history = self.ig.fetch_recent_messages(thread_id, amount=fetch_amount)
         target_id = str(target_user_id)
 
         # Find the last message sent by me; everything up to it is past history.
@@ -210,12 +213,19 @@ class WingmanOrchestrator:
                 else:
                     turns.append((role, msg.text))
                 imported_items += 1
-            elif role == "her" and msg.item_type in REEL_ITEM_TYPES:
-                self.db.add_her_reel(
-                    msg.reel_code or "",
-                    msg.reel_caption,
-                    source="dm_history",
-                )
+            elif msg.item_type in REEL_ITEM_TYPES:
+                if role == "her":
+                    self.db.add_her_reel(
+                        msg.reel_code or "",
+                        msg.reel_caption,
+                        source="dm_history",
+                    )
+                elif msg.reel_code:
+                    self.db.record_sent_reel(
+                        media_id=msg.reel_code,
+                        code=msg.reel_code,
+                        hashtag="dm_history",
+                    )
                 imported_items += 1
 
         pairs: list[tuple[str, str]] = []
@@ -226,7 +236,8 @@ class WingmanOrchestrator:
             self.db.add_style_pairs(pairs, source="dm_history")
 
         self.db.set_meta("history_synced", "1")
-        self.analyzer.analyze(self.db, self.settings.interest_hashtags)
+        if force or imported_items > 0 or self.analyzer.load_profile(self.db) is None:
+            self.analyzer.analyze(self.db, self.settings.interest_hashtags)
         return imported_items
 
     def _maybe_refresh_profile(self) -> None:
@@ -370,7 +381,14 @@ class WingmanOrchestrator:
         apply_delays: bool = True,
     ) -> CycleReport:
         """Execute history bootstrap (once), one inbox poll, and daily reel cycle."""
-        self.sync_past_history(thread_id=thread_id, target_user_id=target_user_id)
+        try:
+            self.sync_past_history(thread_id=thread_id, target_user_id=target_user_id)
+        except Exception as exc:
+            logger.warning(
+                "Startup history sync skipped due to error (%s); proceeding with live loop.",
+                exc,
+            )
+            self.db.set_meta("history_synced", "1")
         report = self.process_unseen_messages(
             thread_id=thread_id,
             target_user_id=target_user_id,

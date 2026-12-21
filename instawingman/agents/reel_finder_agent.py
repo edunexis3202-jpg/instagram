@@ -338,7 +338,7 @@ Return ONLY a JSON list with 1 short string."""
 
         for tag in search_tags:
             candidates = ig_client.fetch_hashtag_reels(tag, amount=35)
-            unsent = [c for c in candidates if not db.is_reel_sent(c.pk)]
+            unsent = [c for c in candidates if not db.is_reel_sent(c.pk, code=c.code)]
             if not unsent:
                 continue
 
@@ -361,7 +361,9 @@ Return ONLY a JSON list with 1 short string."""
 
         if hasattr(ig_client, "fetch_explore_reels"):
             explore_candidates = ig_client.fetch_explore_reels(amount=40)
-            unsent_explore = [c for c in explore_candidates if not db.is_reel_sent(c.pk)]
+            unsent_explore = [
+                c for c in explore_candidates if not db.is_reel_sent(c.pk, code=c.code)
+            ]
             if unsent_explore:
                 self.rng.shuffle(unsent_explore)
                 chosen = self.rank_best_candidate(

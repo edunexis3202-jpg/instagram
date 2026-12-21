@@ -1078,3 +1078,175 @@ def test_daily_report_notifier_dashboard_and_cli_report(tmp_path: Path, monkeypa
     cli_out = capsys.readouterr().out
     assert "Reels sent today: 1 / 25" in cli_out
     assert "bas chill 😂" in cli_out
+
+
+def test_snapshot_export_import_idempotent_and_reel_code_dedup(tmp_path: Path):
+    src_path = tmp_path / "src.db"
+    dst_path = tmp_path / "dst.db"
+
+    with WingmanDB(src_path) as src:
+        src.mark_msg_seen("m1")
+        src.record_sent_reel("pk_100", code="REEL_XYZ", hashtag="engineeringmemes")
+        src.add_memory("her", "aaj lab bore thi", msg_type="text")
+        src.add_memory("me", "coffee piyo tum", msg_type="text")
+        src.add_style_pairs([("aaj lab bore thi", "coffee piyo tum")], source="dm_history")
+        src.add_her_reel("HER_99", "funny engineering", source="dm_history")
+        src.set_meta("her_profile", '{"dominant_tone":"playful_teasing"}')
+        src.set_meta("last_reel_date", "2026-12-21")
+        src.set_meta("daily_reel_count", "42")
+        src.log_activity("reel_sent", her_input="#engineeringmemes", bot_output="REEL_XYZ", local_date="2026-12-21")
+        snap = src.export_snapshot()
+
+    with WingmanDB(dst_path) as dst:
+        # Target already sent a higher count today? Wait: higher local count should win on same date.
+        dst.set_meta("last_reel_date", "2026-12-21")
+        dst.set_meta("daily_reel_count", "5")
+        counts1 = dst.import_snapshot(snap)
+        assert counts1["style_pairs"] == 1
+        assert counts1["activity_log"] == 1
+        assert dst.get_meta("daily_reel_count") == "42"
+        assert dst.is_reel_sent("different_pk", code="REEL_XYZ") is True
+        assert dst.is_reel_sent("REEL_XYZ") is True
+
+        # Second import must be idempotent (0 duplicate rows inserted)
+        counts2 = dst.import_snapshot(snap)
+        assert counts2["seen_msgs"] == 0
+        assert counts2["sent_reels"] == 0
+        assert counts2["chat_memory"] == 0
+        assert counts2["style_pairs"] == 0
+        assert counts2["her_reels"] == 0
+        assert counts2["activity_log"] == 0
+        assert dst.get_stats()["real_style_pairs"] == 1
+
+
+def test_startup_sync_uses_configured_limit_records_me_reels_and_survives_error(tmp_path: Path):
+    # Case 1: Startup sync uses startup_sync_amount and records "me" sent reels
+    calls: list[int] = []
+
+    class HistoryRecordingIG(FakeInstagramClient):
+        def fetch_recent_messages(self, thread_id: str, amount: int = 10) -> list[IncomingMessage]:
+            calls.append(amount)
+            return list(self.messages)
+
+    settings = Settings(
+        target_username="bestie",
+        dry_run=True,
+        startup_sync_amount=120,
+        daily_reel_start_hour=14,
+        daily_reel_end_hour=20,
+        daily_reel_cap=0,
+    )
+    ig = HistoryRecordingIG(
+        messages=[
+            IncomingMessage(msg_id="1", user_id="999", item_type="text", text="tum kahan ho"),
+            IncomingMessage(msg_id="2", user_id="111", item_type="text", text="room pe hu"),
+            IncomingMessage(msg_id="3", user_id="111", item_type="clip", reel_code="MY_OLD_REEL"),
+        ]
+    )
+    gemini = FakeGeminiClient(['{"dominant_tone":"playful","recommended_hashtags":["engineeringmemes"]}'])
+    with WingmanDB(tmp_path / "sync_limit.db") as db:
+        orch = WingmanOrchestrator(
+            settings=settings,
+            db=db,
+            ig_client=ig,
+            memory_agent=MemoryAgent(db=db, style_examples_file="data/style_examples.json"),
+            style_agent=StyleMimicAgent(gemini_client=gemini),
+            reel_reply_agent=ReelReplyAgent(gemini_client=gemini),
+            reel_finder_agent=ReelFinderAgent(gemini_client=gemini, daily_cap=0),
+            analyzer_agent=HerAnalyzerAgent(gemini_client=gemini),
+        )
+        orch.sync_past_history(thread_id="t1", target_user_id="999")
+        assert calls == [120]
+        assert db.is_reel_sent("any_pk", code="MY_OLD_REEL") is True
+
+    # Case 2: If startup sync raises an error, run_once must still process unseen messages
+    class FlakySyncIG(FakeInstagramClient):
+        def fetch_recent_messages(self, thread_id: str, amount: int = 10) -> list[IncomingMessage]:
+            if amount == 120:
+                raise RuntimeError("transient pagination error")
+            return list(self.messages)
+
+    flaky_ig = FlakySyncIG(
+        messages=[
+            IncomingMessage(msg_id="msg_live", user_id="999", item_type="text", text="tum free ho?"),
+        ]
+    )
+    gemini2 = FakeGeminiClient(['["haan bolo"]'])
+    with WingmanDB(tmp_path / "flaky.db") as db2:
+        orch2 = WingmanOrchestrator(
+            settings=settings,
+            db=db2,
+            ig_client=flaky_ig,
+            memory_agent=MemoryAgent(db=db2, style_examples_file="data/style_examples.json"),
+            style_agent=StyleMimicAgent(gemini_client=gemini2),
+            reel_reply_agent=ReelReplyAgent(gemini_client=gemini2),
+            reel_finder_agent=ReelFinderAgent(gemini_client=gemini2, daily_cap=0),
+            analyzer_agent=HerAnalyzerAgent(gemini_client=gemini2),
+        )
+        report = orch2.run_once(
+            thread_id="t1",
+            target_user_id="999",
+            now=datetime(2026, 12, 21, 15, 0),
+            apply_delays=False,
+        )
+        assert db2.get_meta("history_synced") == "1"
+        assert report.processed_messages == 1
+        assert report.sent_text_bubbles == ["haan bolo"]
+
+
+def test_dashboard_restore_and_cli_push_sync(tmp_path: Path, monkeypatch, capsys):
+    import socket
+    import urllib.error
+    import urllib.request
+
+    src_db = tmp_path / "laptop.db"
+    dst_db = tmp_path / "cloud.db"
+
+    with WingmanDB(src_db) as src:
+        src.add_style_pairs([("coding kaisi chal rahi", "mast chal rahi tumhari?")], source="dm_history")
+        src.log_activity("reel_sent", her_input="#engineeringmemes", bot_output="ENG_1", local_date="2026-12-21")
+        src.set_meta("her_profile", '{"dominant_tone":"playful_teasing"}')
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setenv("DB_FILE", str(src_db))
+    monkeypatch.setenv("TARGET_USERNAME", "bestie")
+    token = Settings.from_env().compute_sync_token()
+
+    server = start_dashboard_server(
+        db_path=str(dst_db),
+        target_username="bestie",
+        daily_cap=55,
+        port=free_port,
+        sync_token=token,
+    )
+    assert server is not None
+    try:
+        # Wrong token should return 401
+        bad_req = urllib.request.Request(
+            f"http://127.0.0.1:{free_port}/api/restore",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-Sync-Token": "wrong"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(bad_req)
+        assert err.value.code == 401
+
+        # CLI --push-sync should upload laptop snapshot cleanly
+        rc = wingman.main(["--push-sync", f"http://127.0.0.1:{free_port}"])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["stats"]["real_style_pairs"] == 1
+        assert out["restored"]["activity_log"] == 1
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{free_port}/api/analytics?date=2026-12-21") as resp:
+            analytics = json.loads(resp.read().decode("utf-8"))
+        assert analytics["stats"]["real_style_pairs"] == 1
+        assert analytics["summary"]["reels_sent_count"] == 1
+        assert analytics["profile"]["dominant_tone"] == "playful_teasing"
+    finally:
+        server.shutdown()

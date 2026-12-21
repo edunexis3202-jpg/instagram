@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from instawingman.agents import (
@@ -165,6 +168,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Launch the interactive frontend analytics dashboard standalone (no IG login).",
     )
+    parser.add_argument(
+        "--push-sync",
+        metavar="BASE_URL",
+        default="",
+        help="Push local database snapshot to a deployed dashboard URL (e.g. https://app.onrender.com).",
+    )
     return parser.parse_args(argv)
 
 
@@ -179,6 +188,39 @@ def main(argv: list[str] | None = None) -> int:
         settings.dry_run = True
 
     with WingmanDB(settings.db_file) as db:
+        if args.push_sync:
+            token = settings.compute_sync_token()
+            if not token:
+                print(
+                    "Error: No GEMINI_API_KEY / IG_SESSION_ID / SYNC_TOKEN configured to authenticate sync.",
+                    file=sys.stderr,
+                )
+                return 2
+            snapshot = db.export_snapshot()
+            target_url = args.push_sync.strip().rstrip("/") + "/api/restore"
+            body = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                target_url,
+                data=body,
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "X-Sync-Token": token,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    result = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                print(f"Sync failed ({exc.code}): {err_body}", file=sys.stderr)
+                return 1
+            except Exception as exc:
+                print(f"Sync failed: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
         if args.ui:
             import time
 
@@ -188,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_username=settings.target_username,
                 daily_cap=settings.daily_reel_cap,
                 port=port,
+                sync_token=settings.compute_sync_token(),
             )
             if server is None:
                 print(f"Error: Could not start UI server on port {port}.", file=sys.stderr)
@@ -356,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
             target_username=settings.target_username,
             daily_cap=settings.daily_reel_cap,
             port=settings.dashboard_port,
+            sync_token=settings.compute_sync_token(),
         )
         try:
             orchestrator.run_forever(

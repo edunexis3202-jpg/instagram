@@ -58,6 +58,8 @@ services:
         value: "22"
       - key: DRY_RUN
         value: "false"
+      - key: STARTUP_SYNC_AMOUNT
+        value: "120"
       - key: IG_USERNAME
         sync: false
       - key: IG_PASSWORD

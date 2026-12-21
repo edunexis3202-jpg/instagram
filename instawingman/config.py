@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,6 +116,8 @@ class Settings:
     session_file: str = "ig_session.json"
     db_file: str = "wingman.db"
     dry_run: bool = False
+    startup_sync_amount: int = 120
+    sync_token: str = ""
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -199,6 +202,8 @@ class Settings:
             or "ig_session.json",
             db_file=os.getenv("DB_FILE", "wingman.db").strip() or "wingman.db",
             dry_run=_parse_bool(os.getenv("DRY_RUN"), False),
+            startup_sync_amount=_parse_int(os.getenv("STARTUP_SYNC_AMOUNT"), 120),
+            sync_token=os.getenv("SYNC_TOKEN", "").strip(),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             daily_report_hour=_parse_int(os.getenv("DAILY_REPORT_HOUR"), 22),
@@ -206,6 +211,15 @@ class Settings:
                 os.getenv("PORT") or os.getenv("DASHBOARD_PORT"), 8080
             ),
         )
+
+    def compute_sync_token(self) -> str:
+        """Return explicit SYNC_TOKEN or a stable hash derived from configured secrets."""
+        if self.sync_token:
+            return self.sync_token
+        secret = self.gemini_api_key or self.ig_session_id or self.ig_password
+        if not secret:
+            return ""
+        return hashlib.sha256(f"instawingman-sync:{secret}".encode("utf-8")).hexdigest()
 
     def validate_for_live_instagram(self) -> None:
         """Raise ValueError if required live Instagram fields are missing."""

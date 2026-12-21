@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import mimetypes
@@ -399,6 +400,7 @@ def start_dashboard_server(
     target_username: str,
     daily_cap: int,
     port: int = 8080,
+    sync_token: str = "",
 ) -> ThreadingHTTPServer | None:
     """Start a background HTTP analytics & status dashboard server if `port > 0`."""
     if port <= 0:
@@ -422,11 +424,46 @@ def start_dashboard_server(
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Sync-Token, Authorization")
             self.end_headers()
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
+            if parsed.path == "/api/restore":
+                expected = sync_token or Settings.from_env().compute_sync_token()
+                if not expected:
+                    self._send_json({"error": "Sync token not configured on server"}, status=403)
+                    return
+                provided = (self.headers.get("X-Sync-Token") or "").strip()
+                if not provided:
+                    auth_hdr = (self.headers.get("Authorization") or "").strip()
+                    if auth_hdr.lower().startswith("bearer "):
+                        provided = auth_hdr[7:].strip()
+                if not hmac.compare_digest(provided, expected):
+                    self._send_json({"error": "Unauthorized"}, status=401)
+                    return
+
+                try:
+                    content_len = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json({"error": "Invalid Content-Length"}, status=400)
+                    return
+                if content_len <= 0 or content_len > 25 * 1024 * 1024:
+                    self._send_json({"error": "Invalid payload size"}, status=400)
+                    return
+                try:
+                    payload = json.loads(self.rfile.read(content_len).decode("utf-8"))
+                except Exception as exc:
+                    self._send_json({"error": f"Invalid JSON payload: {exc}"}, status=400)
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json({"error": "Expected JSON object snapshot"}, status=400)
+                    return
+                with WingmanDB(db_path) as db:
+                    restored = db.import_snapshot(payload)
+                    self._send_json({"restored": restored, "stats": db.get_stats()})
+                return
+
             if parsed.path != "/api/reanalyze":
                 self._send_json({"error": "Not found"}, status=404)
                 return
